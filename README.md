@@ -30,6 +30,12 @@ API keys, no upload.
   (clips of 59s or less), each in its own subfolder.
 - **Robust batch processing** — a corrupt or unreadable clip is skipped; the
   rest of the video keeps going.
+- **Football mode** (`--foot`) — cut a match/montage one **action** per clip
+  (goal-caption driven), play kept in view, no subtitles.
+- **Smart highlights** (`--highlights N`) — keep only the **N most engaging**
+  moments, ranked by a **local LLM** (Ollama). Best for talks/streams/podcasts.
+
+See [docs/MODES.md](docs/MODES.md) for the two clip-selection modes.
 
 ---
 
