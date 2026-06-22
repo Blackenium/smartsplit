@@ -47,3 +47,13 @@ MAX_CAPTION_CHARS = 30      # max length of a caption (about two lines)
 MAX_CAPTION_WORDS = 6
 MAX_CAPTION_SECONDS = 3.5
 LINE_MAX_CHARS = 15         # target length of a single line (two-line balancing)
+
+# Smart highlights (--highlights N): a LOCAL LLM (Ollama) scores the transcript
+# and we keep only the few most engaging moments. Nothing leaves the machine.
+HL_HOST = "http://localhost:11434"   # Ollama server
+HL_MODEL = "qwen2.5:7b"              # pulled with `ollama pull qwen2.5:7b`
+HL_MIN_CLIP = 15.0                   # shortest highlight (seconds)
+HL_MAX_CLIP = 60.0                   # longest highlight (seconds)
+HL_PAD_BEFORE = 0.5                  # lead-in kept before the chosen start
+HL_WINDOW_SECONDS = 1200.0           # transcript window per LLM call (~20 min)
+HL_DEFAULT_N = 8                     # highlights kept when N is not given

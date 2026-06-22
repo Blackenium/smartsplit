@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
 from .. import ffmpeg
-from ..config import OUT_H, OUT_W, SILENCE_DB, YOUTUBE_MAX_DURATION
+from ..config import HL_MAX_CLIP, OUT_H, OUT_W, SILENCE_DB, YOUTUBE_MAX_DURATION
 from ..console import fail
 from .captions import write_ass, write_srt
+from .highlights import select_highlights
 from .reframe import burn_only, compute_face_track, reframe_and_burn
 from .split import split_video
 from .transcribe import transcribe
@@ -71,6 +73,65 @@ def _render_clip(model, clip: Path, out: Path, language, reframe: str,
                      src_w, src_h, fps, fps_frac, reframe, duration)
 
 
+def _cut_clip(video: Path, dst: Path, start: float, dur: float):
+    """Accurate cut of one highlight window (re-encoded so the hook is precise)."""
+    subprocess.run(
+        [ffmpeg.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+         "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{dur:.3f}",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+         "-c:a", "aac", str(dst)], check=True)
+
+
+def process_highlights(model, video: Path, base_out: Path, language, reframe: str,
+                       n: int, keep_clips: bool) -> Path:
+    """--highlights N: keep only the N most engaging moments (local LLM scoring).
+
+    Output: base_out/highlights/<title>_NN.mp4, best moments in chronological order.
+    """
+    video_dur = ffmpeg.video_duration(video)
+    print(f"\n[highlights] transcribing + scoring {video_dur:.0f}s "
+          f"for the top {n} moments ...")
+    picks = select_highlights(model, video, language, n, video_dur)
+
+    final_dir = base_out / "highlights"
+    final_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir = base_out / ".clips_highlights"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    pad = max(2, len(str(len(picks))))
+
+    print(f"[highlights] {len(picks)} clip(s)  ->  {final_dir}/")
+    ok, skipped = 0, 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for idx, c in enumerate(picks, 1):
+            out = final_dir / f"{video.stem}_{idx:0{pad}d}.mp4"
+            dur = c["end"] - c["start"]
+            print(f"[{idx}/{len(picks)}] {out.name}  "
+                  f"({c['start']:.0f}-{c['end']:.0f}s, score {c['score']})")
+            if c.get("hook"):
+                print(f"   hook: {c['hook']}")
+            try:
+                raw = clips_dir / f"hl_{idx:0{pad}d}.mp4"
+                _cut_clip(video, raw, c["start"], dur)
+                _render_clip(model, raw, out, language, reframe, HL_MAX_CLIP, tmp)
+            except Exception as e:
+                skipped += 1
+                detail = str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__
+                print(f"   clip skipped ({detail})")
+                out.unlink(missing_ok=True)
+                continue
+            print(f"   -> {out.name}")
+            ok += 1
+
+    if not keep_clips:
+        shutil.rmtree(clips_dir, ignore_errors=True)
+    print(f"\nDone -> {base_out.name}/")
+    line = f"   - highlights: {ok}/{len(picks)} clip(s)"
+    if skipped:
+        line += f"  ({skipped} skipped)"
+    print(line)
+    return base_out
+
+
 def process_platform(model, video: Path, platform: str, duration: int,
                      base_out: Path, language, reframe: str, limit, start: float,
                      keep_clips: bool, skip_silent: bool = False) -> tuple[int, int, int]:
@@ -118,7 +179,7 @@ def process_platform(model, video: Path, platform: str, duration: int,
 
 def process_video(model, video: Path, targets, language, reframe: str,
                   limit, start: float, out_dir, keep_clips: bool,
-                  skip_silent: bool = False) -> Path:
+                  skip_silent: bool = False, highlights: int = 0) -> Path:
     """Run the editor over one source video for every target platform.
 
     Prints the per-video header and summary. Returns the output directory.
@@ -126,6 +187,14 @@ def process_video(model, video: Path, targets, language, reframe: str,
     stem = video.stem
     base_out = out_dir if out_dir else video.parent / f"{stem}_final"
     base_out.mkdir(parents=True, exist_ok=True)
+
+    if highlights:
+        print(f"\nInput  : {video.name}")
+        print(f"Output : {base_out}/")
+        print(f"Mode   : smart highlights (top {highlights}, local LLM scoring)")
+        print(f"Reframe: {reframe} ({OUT_W}x{OUT_H})")
+        return process_highlights(model, video, base_out, language, reframe,
+                                  highlights, keep_clips)
 
     print(f"\nInput  : {video.name}")
     print(f"Output : {base_out}/")

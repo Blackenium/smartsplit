@@ -41,6 +41,7 @@ class EditorOpts(BaseModel):
     start: float = 0.0
     keep_clips: bool = False
     skip_silent: bool = False
+    highlights: Optional[int] = None
 
 
 class SplitReq(EditorOpts):
@@ -72,6 +73,8 @@ def _editor_args(o: EditorOpts) -> List[str]:
         a += ["--keep-clips"]
     if o.skip_silent:
         a += ["--skip-silent"]
+    if o.highlights:
+        a += ["--highlights", str(o.highlights)]
     return a
 
 

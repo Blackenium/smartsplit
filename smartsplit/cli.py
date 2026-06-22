@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import ffmpeg
 from .config import (DEFAULT_INPUT_DIR, DEFAULT_LANGUAGE, DEFAULT_MODEL,
-                     DEFAULT_TIKTOK_DURATION, YOUTUBE_MAX_DURATION)
+                     DEFAULT_TIKTOK_DURATION, HL_DEFAULT_N, YOUTUBE_MAX_DURATION)
 from .console import fail
 from .editor import pipeline
 from .editor.reframe import CV2_AVAILABLE
@@ -55,6 +55,12 @@ def add_editor_args(parser: argparse.ArgumentParser):
     parser.add_argument("--skip-silent", action="store_true",
                         help="Skip clips with no real audio (dead air, 'starting "
                              "soon'/BRB screens, DMCA-muted sections)")
+    parser.add_argument("--highlights", type=int, default=None, metavar="N",
+                        nargs="?", const=HL_DEFAULT_N,
+                        help="Smart mode: keep only the N most engaging moments "
+                             f"(default {HL_DEFAULT_N}) chosen by a local LLM "
+                             "(Ollama) from the transcript, instead of cutting the "
+                             "whole video. Best for talks/streams/podcasts.")
 
 
 def _editor_targets(args):
@@ -87,7 +93,7 @@ def cmd_split(args):
     model = pipeline.load_model(args.model)
     pipeline.process_video(model, args.video, targets, language, args.reframe,
                            args.limit, args.start, args.out_dir, args.keep_clips,
-                           args.skip_silent)
+                           args.skip_silent, args.highlights or 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -105,7 +111,7 @@ def _process_downloads(videos: list[Path], args):
     for video in videos:
         pipeline.process_video(model, video, targets, language, args.reframe,
                                args.limit, args.start, None, args.keep_clips,
-                               args.skip_silent)
+                               args.skip_silent, args.highlights or 0)
 
 
 def cmd_download(args):
