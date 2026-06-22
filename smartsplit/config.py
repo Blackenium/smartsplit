@@ -41,6 +41,25 @@ ASS_MARGIN_V = 350          # distance from the bottom (px)
 HIGHLIGHT_COLOUR = "&H0000FF&"   # red - ASS \1c format is Blue,Green,Red
 LANDSCAPE_STYLE = "FontName=Arial,FontSize=24,Outline=1,Shadow=0,MarginV=20"
 
+# Football mode (--foot): cut a match action-by-action (broadcast camera cuts)
+# and follow the on-pitch action in the 9:16 crop. No subtitles are burned.
+FOOT_SCENE_THRESHOLD = 0.35   # ffmpeg scene score (0-1) that starts a new action
+FOOT_MIN_CLIP = 1.5           # merge actions shorter than this (replay flashes)
+FOOT_MAX_CLIP = 60.0          # hard-split an action longer than this (seconds)
+FOOT_SAMPLE_FPS = 6           # motion samples per second for action tracking
+FOOT_SMOOTH_SECONDS = 0.8     # smoothing window for the action path
+
+# Montage caption detection (the black lower-third band naming each goal). When
+# that text changes, it is a new action -> a far more reliable cut than camera
+# changes. The same band is relocated to the top of the vertical clip.
+FOOT_CAPTION_DETECT_TOP = 0.92  # analyse the bottom 8% (pure black bar + text)
+FOOT_CAPTION_BAND_TOP = 0.90    # relocate the bottom 10% to the top (full text)
+FOOT_CAPTION_BIN = 110          # gray level above which a pixel is "white text"
+FOOT_CAPTION_CHANGE = 0.03      # fraction of band pixels that must flip = new text
+FOOT_CAPTION_MIN_GAP = 3.0      # min seconds between two caption changes (debounce)
+FOOT_CAPTION_SAMPLE_FPS = 4     # caption samples per second
+FOOT_CAPTION_TOP_MARGIN = 40    # top margin (px) where the band is placed
+
 # Subtitles are re-chunked into short captions so no more than two lines are
 # ever shown on screen at once.
 MAX_CAPTION_CHARS = 30      # max length of a caption (about two lines)

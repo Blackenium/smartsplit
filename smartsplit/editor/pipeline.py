@@ -8,9 +8,12 @@ import tempfile
 from pathlib import Path
 
 from .. import ffmpeg
-from ..config import HL_MAX_CLIP, OUT_H, OUT_W, SILENCE_DB, YOUTUBE_MAX_DURATION
+from ..config import (FOOT_MAX_CLIP, HL_MAX_CLIP, OUT_H, OUT_W, SILENCE_DB,
+                      YOUTUBE_MAX_DURATION)
 from ..console import fail
 from .captions import write_ass, write_srt
+from .football import (compute_action_track, detect_actions,
+                       make_caption_relocator, split_by_segments)
 from .highlights import select_highlights
 from .reframe import burn_only, compute_face_track, reframe_and_burn
 from .split import split_video
@@ -177,9 +180,76 @@ def process_platform(model, video: Path, platform: str, duration: int,
     return ok, skipped, len(clips)
 
 
+def _render_action(clip: Path, out: Path, reframe: str, move_caption: bool):
+    """Football mode: produce one action clip, no subtitles. The crop follows the
+    on-pitch action (reframe='track') or stays centred / original aspect, and the
+    goal caption is relocated to the top when move_caption is set."""
+    if reframe == "none":
+        burn_only(clip, None, out, FOOT_MAX_CLIP)        # keep landscape, no subs
+        return
+    src_w, src_h, fps, fps_frac = ffmpeg.probe_video(clip)
+    track = compute_action_track(clip, src_w, src_h, fps) if reframe == "track" else None
+    post = make_caption_relocator(src_w, src_h) if move_caption else None
+    reframe_and_burn(clip, None, out, track,
+                     src_w, src_h, fps, fps_frac, reframe, FOOT_MAX_CLIP, post)
+
+
+def process_football(video: Path, base_out: Path, reframe: str,
+                     limit, start: float, keep_clips: bool) -> Path:
+    """--foot: cut the match action-by-action and keep the play in view, no subs.
+
+    Output: base_out/foot/<title>_NN.mp4 (one file per detected action).
+    """
+    total = ffmpeg.video_duration(video)
+    if start >= total:
+        fail(f"--start {start:.0f}s is past the end of the video ({total:.0f}s).")
+    avail = total - start
+    read_dur = min(avail, limit * FOOT_MAX_CLIP) if limit else None
+    window = read_dur or avail
+
+    print(f"\n[foot] detecting actions over {window:.0f}s ...")
+    segments, move_caption = detect_actions(video, window, start=start, read_dur=read_dur)
+    if limit:
+        segments = segments[:limit]
+
+    final_dir = base_out / "foot"
+    final_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir = base_out / ".clips_foot"
+    clips = split_by_segments(video, clips_dir, segments, start)[:len(segments)]
+    pad = max(2, len(str(len(clips))))
+
+    print(f"[foot] {len(clips)} action(s)  ->  {final_dir}/")
+    ok, skipped = 0, 0
+    for idx, clip in enumerate(clips, 1):
+        out = final_dir / f"{video.stem}_{idx:0{pad}d}.mp4"
+        print(f"[{idx}/{len(clips)}] {out.name}")
+        try:
+            _render_action(clip, out, reframe, move_caption)
+        except Exception as e:
+            skipped += 1
+            detail = str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__
+            print(f"   clip skipped ({detail})")
+            out.unlink(missing_ok=True)
+            continue
+        print(f"   -> {out.name}")
+        ok += 1
+
+    if not keep_clips:
+        shutil.rmtree(clips_dir, ignore_errors=True)
+    print(f"\nDone -> {base_out.name}/")
+    line = f"   - foot    : {ok}/{len(clips)} clip(s)"
+    if skipped:
+        line += f"  ({skipped} skipped)"
+    print(line)
+    if keep_clips:
+        print("   (raw clips kept in .clips_foot/)")
+    return base_out
+
+
 def process_video(model, video: Path, targets, language, reframe: str,
                   limit, start: float, out_dir, keep_clips: bool,
-                  skip_silent: bool = False, highlights: int = 0) -> Path:
+                  skip_silent: bool = False, foot: bool = False,
+                  highlights: int = 0) -> Path:
     """Run the editor over one source video for every target platform.
 
     Prints the per-video header and summary. Returns the output directory.
@@ -187,6 +257,14 @@ def process_video(model, video: Path, targets, language, reframe: str,
     stem = video.stem
     base_out = out_dir if out_dir else video.parent / f"{stem}_final"
     base_out.mkdir(parents=True, exist_ok=True)
+
+    if foot:
+        print(f"\nInput  : {video.name}")
+        print(f"Output : {base_out}/")
+        print("Mode   : football (action-by-action, no subtitles)")
+        print(f"Reframe: {reframe} ({OUT_W}x{OUT_H})"
+              + (f"  -  quick test ({limit} action(s))" if limit else ""))
+        return process_football(video, base_out, reframe, limit, start, keep_clips)
 
     if highlights:
         print(f"\nInput  : {video.name}")

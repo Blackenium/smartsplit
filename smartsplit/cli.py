@@ -61,6 +61,11 @@ def add_editor_args(parser: argparse.ArgumentParser):
                              f"(default {HL_DEFAULT_N}) chosen by a local LLM "
                              "(Ollama) from the transcript, instead of cutting the "
                              "whole video. Best for talks/streams/podcasts.")
+    parser.add_argument("--foot", action="store_true",
+                        help="Football mode: cut the match action-by-action "
+                             "(one clip per camera action), keep the play in the "
+                             "9:16 crop, and burn NO subtitles. Ignores --platform "
+                             "durations and --model/--language.")
 
 
 def _editor_targets(args):
@@ -69,11 +74,13 @@ def _editor_targets(args):
     return pipeline.resolve_targets(args.platform, tiktok_dur, args.youtube_duration)
 
 
-def _check_reframe(reframe: str):
+def _check_reframe(reframe: str, foot: bool = False):
     if reframe == "track" and not CV2_AVAILABLE:
-        fail("OpenCV is required for face tracking: pip install -r requirements.txt\n"
+        fail("OpenCV is required for tracking: pip install -r requirements.txt\n"
              "   (or use --reframe center / --reframe none)")
-    if reframe == "track" and not YUNET_MODEL.exists():
+    # Football mode tracks motion, not faces, so it needs OpenCV but NOT the
+    # YuNet face model. A missing model only matters for the normal face track.
+    if reframe == "track" and not foot and not YUNET_MODEL.exists():
         fail(f"Face-detection model not found: {YUNET_MODEL}\n"
              "   Re-download it (see README) or use --reframe center.")
 
@@ -85,15 +92,16 @@ def cmd_split(args):
     ffmpeg.resolve()
     if not args.video.exists():
         fail(f"File not found: {args.video}")
-    _check_reframe(args.reframe)
+    _check_reframe(args.reframe, foot=args.foot)
 
     targets = _editor_targets(args)
     language = None if args.language == "auto" else args.language
     print(f"ffmpeg : {ffmpeg.FFMPEG}")
-    model = pipeline.load_model(args.model)
+    # Football mode skips transcription entirely - no Whisper model needed.
+    model = None if args.foot else pipeline.load_model(args.model)
     pipeline.process_video(model, args.video, targets, language, args.reframe,
                            args.limit, args.start, args.out_dir, args.keep_clips,
-                           args.skip_silent, args.highlights or 0)
+                           args.skip_silent, args.foot, args.highlights or 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -104,14 +112,14 @@ def _process_downloads(videos: list[Path], args):
     if not videos:
         print("Nothing downloaded - nothing to process.")
         return
-    _check_reframe(args.reframe)
+    _check_reframe(args.reframe, foot=args.foot)
     targets = _editor_targets(args)
     language = None if args.language == "auto" else args.language
-    model = pipeline.load_model(args.model)
+    model = None if args.foot else pipeline.load_model(args.model)
     for video in videos:
         pipeline.process_video(model, video, targets, language, args.reframe,
                                args.limit, args.start, None, args.keep_clips,
-                               args.skip_silent, args.highlights or 0)
+                               args.skip_silent, args.foot, args.highlights or 0)
 
 
 def cmd_download(args):
