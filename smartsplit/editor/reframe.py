@@ -142,10 +142,13 @@ def _raise_if_ffmpeg_failed(proc):
 
 def reframe_and_burn(clip: Path, ass, out: Path, track,
                      src_w: int, src_h: int, fps: float, fps_frac: str, reframe: str,
-                     max_duration: int):
+                     max_duration: int, frame_post=None):
     """Stream every frame cropped to 9:16 into ffmpeg, which burns the subtitles
     and remuxes the audio. Capped at max_duration seconds (keyframe splitting can
-    overshoot, and YouTube Shorts must stay <= 59s)."""
+    overshoot, and YouTube Shorts must stay <= 59s).
+
+    frame_post(crop, src_frame) -> crop: optional hook to post-process each output
+    frame (used by football mode to move the caption band to the top)."""
     axis, crop_w, crop_h = crop_dims(src_w, src_h)
     proc = subprocess.Popen(
         _build_burn_command(clip, ass, out, fps_frac, max_duration),
@@ -164,6 +167,8 @@ def reframe_and_burn(clip: Path, ass, out: Path, track,
                 break
             cx = track[min(i, len(track) - 1)] if use_track else src_w / 2
             crop = _crop_frame(frame, axis, crop_w, crop_h, src_w, cx)
+            if frame_post is not None:
+                crop = frame_post(crop, frame)
             proc.stdin.write(np.ascontiguousarray(crop).tobytes())
             i += 1
             if i % 10 == 0:
