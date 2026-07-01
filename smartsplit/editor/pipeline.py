@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
 from .. import ffmpeg
-from ..config import OUT_H, OUT_W, SILENCE_DB, YOUTUBE_MAX_DURATION
+from ..config import (FOOT_MAX_CLIP, HL_MAX_CLIP, OUT_H, OUT_W, SILENCE_DB,
+                      YOUTUBE_MAX_DURATION)
 from ..console import fail
 from .captions import write_ass, write_srt
+from .football import (compute_action_track, detect_actions,
+                       make_caption_relocator, split_by_segments)
+from .highlights import select_highlights
 from .reframe import burn_only, compute_face_track, reframe_and_burn
 from .split import split_video
 from .transcribe import transcribe
@@ -71,6 +76,69 @@ def _render_clip(model, clip: Path, out: Path, language, reframe: str,
                      src_w, src_h, fps, fps_frac, reframe, duration)
 
 
+def _cut_clip(video: Path, dst: Path, start: float, dur: float):
+    """Accurate cut of one highlight window (re-encoded so the hook is precise)."""
+    subprocess.run(
+        [ffmpeg.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+         "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{dur:.3f}",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+         "-c:a", "aac", str(dst)], check=True)
+
+
+def process_highlights(model, video: Path, base_out: Path, language, reframe: str,
+                       n: int, keep_clips: bool, min_score: float | None = None) -> Path:
+    """--highlights N: keep the N most engaging moments (local LLM scoring), or with
+    a min_score, every non-overlapping moment scoring at least that (capped at n).
+
+    Output: base_out/highlights/<title>_NN.mp4, best moments in chronological order.
+    """
+    video_dur = ffmpeg.video_duration(video)
+    goal = (f"every moment scoring >= {min_score:.0f}" if min_score is not None
+            else f"the top {n} moments")
+    print(f"\n[highlights] transcribing + scoring {video_dur:.0f}s for {goal} ...")
+    picks = select_highlights(model, video, language, n, video_dur, min_score)
+
+    final_dir = base_out / "highlights"
+    final_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir = base_out / ".clips_highlights"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    pad = max(2, len(str(len(picks))))
+
+    print(f"[highlights] {len(picks)} clip(s)  ->  {final_dir}/")
+    ok, skipped = 0, 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for idx, c in enumerate(picks, 1):
+            out = final_dir / f"{video.stem}_{idx:0{pad}d}.mp4"
+            dur = c["end"] - c["start"]
+            extra = f", llm {c['llm_score']}, energy {c['energy']}" \
+                if "energy" in c else ""
+            print(f"[{idx}/{len(picks)}] {out.name}  "
+                  f"({c['start']:.0f}-{c['end']:.0f}s, score {c['score']}{extra})")
+            if c.get("hook"):
+                print(f"   hook: {c['hook']}")
+            try:
+                raw = clips_dir / f"hl_{idx:0{pad}d}.mp4"
+                _cut_clip(video, raw, c["start"], dur)
+                _render_clip(model, raw, out, language, reframe, HL_MAX_CLIP, tmp)
+            except Exception as e:
+                skipped += 1
+                detail = str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__
+                print(f"   clip skipped ({detail})")
+                out.unlink(missing_ok=True)
+                continue
+            print(f"   -> {out.name}")
+            ok += 1
+
+    if not keep_clips:
+        shutil.rmtree(clips_dir, ignore_errors=True)
+    print(f"\nDone -> {base_out.name}/")
+    line = f"   - highlights: {ok}/{len(picks)} clip(s)"
+    if skipped:
+        line += f"  ({skipped} skipped)"
+    print(line)
+    return base_out
+
+
 def process_platform(model, video: Path, platform: str, duration: int,
                      base_out: Path, language, reframe: str, limit, start: float,
                      keep_clips: bool, skip_silent: bool = False) -> tuple[int, int, int]:
@@ -116,9 +184,76 @@ def process_platform(model, video: Path, platform: str, duration: int,
     return ok, skipped, len(clips)
 
 
+def _render_action(clip: Path, out: Path, reframe: str, move_caption: bool):
+    """Football mode: produce one action clip, no subtitles. The crop follows the
+    on-pitch action (reframe='track') or stays centred / original aspect, and the
+    goal caption is relocated to the top when move_caption is set."""
+    if reframe == "none":
+        burn_only(clip, None, out, FOOT_MAX_CLIP)        # keep landscape, no subs
+        return
+    src_w, src_h, fps, fps_frac = ffmpeg.probe_video(clip)
+    track = compute_action_track(clip, src_w, src_h, fps) if reframe == "track" else None
+    post = make_caption_relocator(src_w, src_h) if move_caption else None
+    reframe_and_burn(clip, None, out, track,
+                     src_w, src_h, fps, fps_frac, reframe, FOOT_MAX_CLIP, post)
+
+
+def process_football(video: Path, base_out: Path, reframe: str,
+                     limit, start: float, keep_clips: bool) -> Path:
+    """--foot: cut the match action-by-action and keep the play in view, no subs.
+
+    Output: base_out/foot/<title>_NN.mp4 (one file per detected action).
+    """
+    total = ffmpeg.video_duration(video)
+    if start >= total:
+        fail(f"--start {start:.0f}s is past the end of the video ({total:.0f}s).")
+    avail = total - start
+    read_dur = min(avail, limit * FOOT_MAX_CLIP) if limit else None
+    window = read_dur or avail
+
+    print(f"\n[foot] detecting actions over {window:.0f}s ...")
+    segments, move_caption = detect_actions(video, window, start=start, read_dur=read_dur)
+    if limit:
+        segments = segments[:limit]
+
+    final_dir = base_out / "foot"
+    final_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir = base_out / ".clips_foot"
+    clips = split_by_segments(video, clips_dir, segments, start)[:len(segments)]
+    pad = max(2, len(str(len(clips))))
+
+    print(f"[foot] {len(clips)} action(s)  ->  {final_dir}/")
+    ok, skipped = 0, 0
+    for idx, clip in enumerate(clips, 1):
+        out = final_dir / f"{video.stem}_{idx:0{pad}d}.mp4"
+        print(f"[{idx}/{len(clips)}] {out.name}")
+        try:
+            _render_action(clip, out, reframe, move_caption)
+        except Exception as e:
+            skipped += 1
+            detail = str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__
+            print(f"   clip skipped ({detail})")
+            out.unlink(missing_ok=True)
+            continue
+        print(f"   -> {out.name}")
+        ok += 1
+
+    if not keep_clips:
+        shutil.rmtree(clips_dir, ignore_errors=True)
+    print(f"\nDone -> {base_out.name}/")
+    line = f"   - foot    : {ok}/{len(clips)} clip(s)"
+    if skipped:
+        line += f"  ({skipped} skipped)"
+    print(line)
+    if keep_clips:
+        print("   (raw clips kept in .clips_foot/)")
+    return base_out
+
+
 def process_video(model, video: Path, targets, language, reframe: str,
                   limit, start: float, out_dir, keep_clips: bool,
-                  skip_silent: bool = False) -> Path:
+                  skip_silent: bool = False, foot: bool = False,
+                  highlights: int = 0, min_score: float | None = None) -> Path:
     """Run the editor over one source video for every target platform.
 
     Prints the per-video header and summary. Returns the output directory.
@@ -126,6 +261,24 @@ def process_video(model, video: Path, targets, language, reframe: str,
     stem = video.stem
     base_out = out_dir if out_dir else video.parent / f"{stem}_final"
     base_out.mkdir(parents=True, exist_ok=True)
+
+    if foot:
+        print(f"\nInput  : {video.name}")
+        print(f"Output : {base_out}/")
+        print("Mode   : football (action-by-action, no subtitles)")
+        print(f"Reframe: {reframe} ({OUT_W}x{OUT_H})"
+              + (f"  -  quick test ({limit} action(s))" if limit else ""))
+        return process_football(video, base_out, reframe, limit, start, keep_clips)
+
+    if highlights:
+        sel = (f"score >= {min_score:.0f}, up to {highlights}"
+               if min_score is not None else f"top {highlights}")
+        print(f"\nInput  : {video.name}")
+        print(f"Output : {base_out}/")
+        print(f"Mode   : smart highlights ({sel}, local LLM scoring)")
+        print(f"Reframe: {reframe} ({OUT_W}x{OUT_H})")
+        return process_highlights(model, video, base_out, language, reframe,
+                                  highlights, keep_clips, min_score)
 
     print(f"\nInput  : {video.name}")
     print(f"Output : {base_out}/")

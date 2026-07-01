@@ -14,7 +14,14 @@ __pycache__/
 input_videos/*
 !input_videos/.gitkeep
 quicktest/
+_hltest/
 *_final/
 *__FAIT/
 *__PAS-FAIT/
 .clips_*/
+
+# Media files are never committed, wherever they land
+*.mp4
+*.mkv
+*.webm
+*.mov

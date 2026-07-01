@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import ffmpeg
+from ..config import DOWNLOAD_MAX_HEIGHT
 from ..console import fail
 
 
@@ -65,17 +66,17 @@ def entry_url(entry: dict) -> str:
     return f"https://www.youtube.com/watch?v={vid}"
 
 
-def download(urls: list[str], out_dir: Path) -> list[Path]:
-    """Download each URL into out_dir, returning the resulting file paths.
+def _format(max_height: int | None) -> str:
+    """Best video+audio, optionally capped at a height; always a merged fallback."""
+    if max_height:
+        return f"bv*[height<={max_height}]+ba/b[height<={max_height}]/bv*+ba/b"
+    return "bv*+ba/b"
 
-    yt-dlp shows its own progress bar; failures on one URL are reported and
-    skipped so the rest of the batch still downloads.
-    """
-    YoutubeDL = _import_ytdlp()
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+def _base_opts(out_dir: Path, max_height: int | None) -> dict:
     opts = {
         "outtmpl": str(out_dir / "%(title)s.%(ext)s"),
-        "format": "bv*+ba/b",
+        "format": _format(max_height),
         "merge_output_format": "mp4",
         "no_warnings": True,
         "ignoreerrors": True,
@@ -84,7 +85,11 @@ def download(urls: list[str], out_dir: Path) -> list[Path]:
     loc = _ffmpeg_location()
     if loc:
         opts["ffmpeg_location"] = loc
+    return opts
 
+
+def _run(opts: dict, urls: list[str]) -> list[Path]:
+    YoutubeDL = _import_ytdlp()
     paths: list[Path] = []
     with YoutubeDL(opts) as ydl:
         for url in urls:
@@ -94,7 +99,37 @@ def download(urls: list[str], out_dir: Path) -> list[Path]:
                 continue
             requested = info.get("requested_downloads") or []
             if requested and requested[0].get("filepath"):
-                paths.append(Path(requested[0]["filepath"]))
+                path = Path(requested[0]["filepath"])
             else:
-                paths.append(Path(ydl.prepare_filename(info)))
+                path = Path(ydl.prepare_filename(info))
+            # ignoreerrors makes a failed media download (e.g. HTTP 403) return
+            # info with no file on disk; only report what actually landed.
+            if path.exists():
+                paths.append(path)
+            else:
+                print(f"   download failed (no file produced, skipped): {url}")
     return paths
+
+
+def download(urls: list[str], out_dir: Path, browser: str | None = None,
+             max_height: int | None = None) -> list[Path]:
+    """Download each URL into out_dir, returning the resulting file paths.
+
+    An anonymous download already gets the best resolution, so ``browser`` is
+    only for videos that need a login (age-restricted, members-only): its cookies
+    are reused, and if they can't be read (browser missing, locked, not logged
+    in) it falls back to an anonymous download rather than failing. yt-dlp shows
+    its own progress bar; a URL that fails is reported and skipped so the rest of
+    the batch still runs.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    opts = _base_opts(out_dir, max_height if max_height is not None else DOWNLOAD_MAX_HEIGHT)
+
+    if browser:
+        try:
+            return _run({**opts, "cookiesfrombrowser": (browser,)}, urls)
+        except Exception as e:
+            detail = str(e).splitlines()[0][:120] if str(e).strip() else type(e).__name__
+            print(f"   could not use {browser} cookies ({detail}); "
+                  "downloading anonymously.")
+    return _run(opts, urls)

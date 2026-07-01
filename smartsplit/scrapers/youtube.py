@@ -73,12 +73,13 @@ def select_videos(query: str, latest: int | None = None,
 
 
 def download(query: str, out_dir: Path, latest: int | None = None,
-             match: str | None = None) -> list[Path]:
+             match: str | None = None, browser: str | None = None) -> list[Path]:
     if _is_single_video(query):
         print(f"\nYouTube video to download -> {out_dir}/\n   - {query}")
-        return common.download([query], out_dir)
+        return common.download([query], out_dir, browser=browser)
     entries = select_videos(query, latest=latest, match=match)
     print(f"\n{len(entries)} YouTube video(s) to download -> {out_dir}/")
     for e in entries:
         print(f"   - {e.get('title') or e.get('id')}")
-    return common.download([common.entry_url(e) for e in entries], out_dir)
+    return common.download([common.entry_url(e) for e in entries], out_dir,
+                           browser=browser)

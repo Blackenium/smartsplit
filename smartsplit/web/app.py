@@ -41,6 +41,9 @@ class EditorOpts(BaseModel):
     start: float = 0.0
     keep_clips: bool = False
     skip_silent: bool = False
+    foot: bool = False
+    highlights: Optional[int] = None
+    min_score: Optional[float] = None
 
 
 class SplitReq(EditorOpts):
@@ -72,6 +75,12 @@ def _editor_args(o: EditorOpts) -> List[str]:
         a += ["--keep-clips"]
     if o.skip_silent:
         a += ["--skip-silent"]
+    if o.foot:
+        a += ["--foot"]
+    if o.highlights:
+        a += ["--highlights", str(o.highlights)]
+    if o.min_score is not None:
+        a += ["--min-score", str(o.min_score)]
     return a
 
 
