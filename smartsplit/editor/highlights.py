@@ -18,9 +18,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from ..config import (HL_HOST, HL_MAX_CLIP, HL_MIN_CLIP, HL_MODEL,
-                      HL_PAD_BEFORE, HL_WINDOW_SECONDS)
+from ..config import (HL_HOST, HL_MAX_CLIP, HL_MIN_CLIP, HL_MODEL, HL_NUM_CTX,
+                      HL_PAD_BEFORE, HL_PER_WINDOW_MAX, HL_WINDOW_CHARS,
+                      HL_WINDOW_SECONDS)
 from ..console import fail, step_done, step_progress
+from .energy import apply_energy_boost
 
 
 # --------------------------------------------------------------------------- #
@@ -82,7 +84,7 @@ def _ollama_json(prompt: str, system: str, model_name: str, host: str) -> dict:
         "system": system,
         "stream": False,
         "format": "json",
-        "options": {"temperature": 0.2, "num_ctx": 8192},
+        "options": {"temperature": 0.2, "num_ctx": HL_NUM_CTX},
     }).encode()
     req = urllib.request.Request(f"{host}/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
@@ -98,18 +100,24 @@ def _ollama_json(prompt: str, system: str, model_name: str, host: str) -> dict:
         return {}
 
 
-def _windows(segments, window: float):
-    """Split the transcript into time windows so a long video fits the context."""
+def _windows(segments, window: float, max_chars: int = HL_WINDOW_CHARS):
+    """Split the transcript into windows that fit the LLM context.
+
+    A new window starts when the elapsed time exceeds ``window`` OR the running
+    transcript length would exceed ``max_chars``. The char limit matters: a dense
+    20-minute stretch can overflow num_ctx on its own, and an overflowed prompt
+    makes the model return nothing.
+    """
     if not segments:
         return []
-    if segments[-1][1] <= window:
-        return [segments]
-    chunks, cur, base = [], [], segments[0][0]
+    chunks, cur, base, chars = [], [], segments[0][0], 0
     for s, e, t in segments:
-        if s - base > window and cur:
+        line = len(t) + 16                       # text + approx timestamp markup
+        if cur and (s - base > window or chars + line > max_chars):
             chunks.append(cur)
-            cur, base = [], s
+            cur, base, chars = [], s, 0
         cur.append((s, e, t))
+        chars += line
     if cur:
         chunks.append(cur)
     return chunks
@@ -120,6 +128,7 @@ def score_highlights(segments, n: int, model_name: str = HL_MODEL,
     """Ask the local LLM for the best moments across the whole transcript."""
     chunks = _windows(segments, HL_WINDOW_SECONDS)
     per_chunk = n if len(chunks) == 1 else max(2, (n // len(chunks)) + 1)
+    per_chunk = min(per_chunk, HL_PER_WINDOW_MAX)   # keep the prompt sane
     cands: list[dict] = []
     for i, chunk in enumerate(chunks, 1):
         step_progress("scoring", i / len(chunks))
@@ -141,7 +150,14 @@ def score_highlights(segments, n: int, model_name: str = HL_MODEL,
 # --------------------------------------------------------------------------- #
 #  Cleanup: validate, clamp, de-overlap, keep top-N
 # --------------------------------------------------------------------------- #
-def _clean(cands: list[dict], video_dur: float, n: int) -> list[dict]:
+def _clean(cands: list[dict], video_dur: float, n: int,
+           min_score: float | None = None) -> list[dict]:
+    """Clamp, de-overlap and keep moments.
+
+    Count mode (min_score is None): keep the top-``n`` by score.
+    Threshold mode (min_score set): keep EVERY non-overlapping moment scoring at
+    least ``min_score``, capped at ``n`` so a long video can't run away.
+    """
     good = []
     for c in cands:
         s, e = c["start"], c["end"]
@@ -156,6 +172,8 @@ def _clean(cands: list[dict], video_dur: float, n: int) -> list[dict]:
     good.sort(key=lambda c: c["score"], reverse=True)
     picked: list[dict] = []
     for c in good:
+        if min_score is not None and c["score"] < min_score:
+            break                                     # sorted desc -> rest are too
         if any(c["start"] < p["end"] and p["start"] < c["end"] for p in picked):
             continue                                  # drop overlaps (keep higher score)
         picked.append(c)
@@ -166,15 +184,29 @@ def _clean(cands: list[dict], video_dur: float, n: int) -> list[dict]:
 
 
 def select_highlights(model, video: Path, language, n: int, video_dur: float,
+                      min_score: float | None = None,
                       model_name: str = HL_MODEL, host: str = HL_HOST) -> list[dict]:
-    """Full selection: transcribe -> LLM score -> top-N non-overlapping moments."""
+    """Full selection: transcribe -> LLM score -> energy boost -> keep moments.
+
+    ``n`` is the exact count in count mode, or the safety cap in threshold mode
+    (when ``min_score`` is set, every non-overlapping moment >= min_score is kept).
+    """
     segments = transcribe_segments(model, video, language)
     if not segments:
         fail("No speech found - --highlights needs a talking video "
              "(stream, interview, podcast). For football use --foot.")
     cands = score_highlights(segments, n, model_name, host)
-    picked = _clean(cands, video_dur, n)
+    try:
+        apply_energy_boost(video, cands)   # loud peaks the text can't show
+    except Exception:
+        pass                               # best-effort: never break selection
+    picked = _clean(cands, video_dur, n, min_score)
     if not picked:
+        # Distinguish "the model gave nothing" from "nothing cleared the bar".
+        if cands and min_score is not None:
+            best = max(c["score"] for c in cands)
+            fail(f"No moment scored >= {min_score:.0f} (best was {best}). "
+                 "Lower --min-score, or try a larger model / a different video.")
         fail("The local model returned no usable highlights. Try a larger model "
              f"(current: {model_name}) or a different video.")
     return picked

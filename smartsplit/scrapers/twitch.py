@@ -117,12 +117,13 @@ def select_videos(query: str, kind: str = "vods",
 
 
 def download(query: str, out_dir: Path, kind: str = "vods",
-             latest: int | None = None) -> list[Path]:
+             latest: int | None = None, browser: str | None = None) -> list[Path]:
     if _is_single_item(query):
         print(f"\nTwitch item to download -> {out_dir}/\n   - {query}")
-        return common.download([query], out_dir)
+        return common.download([query], out_dir, browser=browser)
     pairs = select_videos(query, kind=kind, latest=latest)
     print(f"\n{len(pairs)} Twitch item(s) to download -> {out_dir}/")
     for k, e in pairs:
         print(f"   - [{k}] {e.get('title') or e.get('id')}")
-    return common.download([common.entry_url(e) for _, e in pairs], out_dir)
+    return common.download([common.entry_url(e) for _, e in pairs], out_dir,
+                           browser=browser)

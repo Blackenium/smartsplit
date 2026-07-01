@@ -75,4 +75,34 @@ HL_MIN_CLIP = 15.0                   # shortest highlight (seconds)
 HL_MAX_CLIP = 60.0                   # longest highlight (seconds)
 HL_PAD_BEFORE = 0.5                  # lead-in kept before the chosen start
 HL_WINDOW_SECONDS = 1200.0           # transcript window per LLM call (~20 min)
+HL_WINDOW_CHARS = 13000              # ...also split a window this many chars long,
+                                     # so a dense transcript still fits HL_NUM_CTX
+HL_NUM_CTX = 16384                   # Ollama context window (tokens). Must exceed
+                                     # the transcript prompt or the model returns
+                                     # nothing; a 20-min window needs ~10k tokens.
 HL_DEFAULT_N = 8                     # highlights kept when N is not given
+
+# Audio-energy boost: the text-only LLM cannot see laughter, applause or a voice
+# suddenly raised, yet those are strong viral signals. Each candidate's LLM score
+# is blended with how loud its peak is relative to the whole video, then the
+# moments are re-ranked. Best-effort: skipped when the source has no audio.
+HL_ENERGY_WEIGHT = 0.25              # 0 = LLM only, 1 = loudness only
+HL_ENERGY_RATE = 8000                # mono samplerate used to measure loudness (Hz)
+HL_ENERGY_WINDOW = 0.5               # loudness measured per this many seconds
+
+# Threshold selection (--min-score S): keep EVERY non-overlapping moment whose
+# final (blended) score is >= S, instead of a fixed count. HL_MAX_KEEP is a safety
+# cap so a long video can't accidentally produce dozens of clips; HL_PER_WINDOW_MAX
+# bounds how many candidates the LLM is asked for per transcript window.
+HL_MIN_SCORE = 75.0                  # default threshold when --min-score is bare
+HL_MAX_KEEP = 30                     # hard cap on clips kept in threshold mode
+HL_PER_WINDOW_MAX = 15               # most candidates asked of the LLM per window
+
+# Download quality. An anonymous download already gets the best resolution
+# (yt-dlp uses the android_vr client, which serves up to 1080p/4K), so we do NOT
+# use browser cookies by default: passing cookies makes yt-dlp switch to web/tv
+# clients whose CDN URLs frequently return HTTP 403. Only set DOWNLOAD_BROWSER (or
+# pass --browser) for videos that truly need a login (age-restricted, members-
+# only). DOWNLOAD_MAX_HEIGHT caps the resolution (None = best available).
+DOWNLOAD_BROWSER = None
+DOWNLOAD_MAX_HEIGHT = None

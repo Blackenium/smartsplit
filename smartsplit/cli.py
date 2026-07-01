@@ -12,7 +12,8 @@ from pathlib import Path
 
 from . import ffmpeg
 from .config import (DEFAULT_INPUT_DIR, DEFAULT_LANGUAGE, DEFAULT_MODEL,
-                     DEFAULT_TIKTOK_DURATION, HL_DEFAULT_N, YOUTUBE_MAX_DURATION)
+                     DEFAULT_TIKTOK_DURATION, DOWNLOAD_BROWSER, HL_DEFAULT_N,
+                     HL_MAX_KEEP, HL_MIN_SCORE, YOUTUBE_MAX_DURATION)
 from .console import fail
 from .editor import pipeline
 from .editor.reframe import CV2_AVAILABLE
@@ -61,6 +62,13 @@ def add_editor_args(parser: argparse.ArgumentParser):
                              f"(default {HL_DEFAULT_N}) chosen by a local LLM "
                              "(Ollama) from the transcript, instead of cutting the "
                              "whole video. Best for talks/streams/podcasts.")
+    parser.add_argument("--min-score", type=float, default=None, metavar="S",
+                        nargs="?", const=HL_MIN_SCORE,
+                        help="Smart mode by threshold: keep EVERY moment whose final "
+                             f"score is >= S (default {HL_MIN_SCORE:.0f}) instead of "
+                             f"a fixed count (capped at {HL_MAX_KEEP}). Implies "
+                             "--highlights; combine with --highlights N to also cap "
+                             "the count at N.")
     parser.add_argument("--foot", action="store_true",
                         help="Football mode: cut the match action-by-action "
                              "(one clip per camera action), keep the play in the "
@@ -72,6 +80,19 @@ def _editor_targets(args):
     """Resolve per-platform durations and the validated target list."""
     tiktok_dur = args.tiktok_duration or args.max_duration or DEFAULT_TIKTOK_DURATION
     return pipeline.resolve_targets(args.platform, tiktok_dur, args.youtube_duration)
+
+
+def _resolve_highlights(args) -> tuple[int, float | None]:
+    """(n, min_score) for the highlights mode. --min-score implies highlights and,
+    on its own, uses HL_MAX_KEEP as the safety cap on how many clips can be kept."""
+    min_score = getattr(args, "min_score", None)
+    highlights = args.highlights or 0
+    if min_score is not None:
+        if args.foot:
+            fail("--min-score is a highlights option; it can't be combined with --foot.")
+        if not highlights:
+            highlights = HL_MAX_KEEP
+    return highlights, min_score
 
 
 def _check_reframe(reframe: str, foot: bool = False):
@@ -99,9 +120,10 @@ def cmd_split(args):
     print(f"ffmpeg : {ffmpeg.FFMPEG}")
     # Football mode skips transcription entirely - no Whisper model needed.
     model = None if args.foot else pipeline.load_model(args.model)
+    highlights, min_score = _resolve_highlights(args)
     pipeline.process_video(model, args.video, targets, language, args.reframe,
                            args.limit, args.start, args.out_dir, args.keep_clips,
-                           args.skip_silent, args.foot, args.highlights or 0)
+                           args.skip_silent, args.foot, highlights, min_score)
 
 
 # --------------------------------------------------------------------------- #
@@ -116,21 +138,28 @@ def _process_downloads(videos: list[Path], args):
     targets = _editor_targets(args)
     language = None if args.language == "auto" else args.language
     model = None if args.foot else pipeline.load_model(args.model)
+    highlights, min_score = _resolve_highlights(args)
     for video in videos:
         pipeline.process_video(model, video, targets, language, args.reframe,
                                args.limit, args.start, None, args.keep_clips,
-                               args.skip_silent, args.foot, args.highlights or 0)
+                               args.skip_silent, args.foot, highlights, min_score)
 
 
 def cmd_download(args):
     ffmpeg.resolve()
     dest = args.dest or DEFAULT_INPUT_DIR
-    if args.source == "youtube":
-        videos = youtube.download(args.channel, dest,
-                                  latest=args.latest, match=args.match)
+    browser = None if args.no_cookies else (args.browser or DOWNLOAD_BROWSER)
+    if browser:
+        print(f"Quality: best available, using {browser} cookies "
+              "(only needed for age-restricted / members-only videos)")
     else:
-        videos = twitch.download(args.channel, dest,
-                                 kind=args.kind, latest=args.latest)
+        print("Quality: best available (anonymous)")
+    if args.source == "youtube":
+        videos = youtube.download(args.channel, dest, latest=args.latest,
+                                  match=args.match, browser=browser)
+    else:
+        videos = twitch.download(args.channel, dest, kind=args.kind,
+                                 latest=args.latest, browser=browser)
 
     print(f"\nDownloaded {len(videos)} file(s) -> {dest}/")
     for v in videos:
@@ -200,6 +229,15 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"Download directory (default: {DEFAULT_INPUT_DIR})")
         p.add_argument("--process", action="store_true",
                        help="Split the downloaded videos into clips right away")
+        p.add_argument("--browser", default=None, metavar="NAME",
+                       help="Read cookies from this browser (chrome/safari/firefox/"
+                            "brave/edge...) for age-restricted or members-only "
+                            "videos. Not needed for normal videos - an anonymous "
+                            "download already gets HD/4K, and cookies can trigger "
+                            "HTTP 403 on YouTube.")
+        p.add_argument("--no-cookies", action="store_true",
+                       help="Force an anonymous download even if DOWNLOAD_BROWSER "
+                            "is set in config.py")
         add_editor_args(p)
         p.set_defaults(func=cmd_download)
 

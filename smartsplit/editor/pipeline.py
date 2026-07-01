@@ -86,15 +86,17 @@ def _cut_clip(video: Path, dst: Path, start: float, dur: float):
 
 
 def process_highlights(model, video: Path, base_out: Path, language, reframe: str,
-                       n: int, keep_clips: bool) -> Path:
-    """--highlights N: keep only the N most engaging moments (local LLM scoring).
+                       n: int, keep_clips: bool, min_score: float | None = None) -> Path:
+    """--highlights N: keep the N most engaging moments (local LLM scoring), or with
+    a min_score, every non-overlapping moment scoring at least that (capped at n).
 
     Output: base_out/highlights/<title>_NN.mp4, best moments in chronological order.
     """
     video_dur = ffmpeg.video_duration(video)
-    print(f"\n[highlights] transcribing + scoring {video_dur:.0f}s "
-          f"for the top {n} moments ...")
-    picks = select_highlights(model, video, language, n, video_dur)
+    goal = (f"every moment scoring >= {min_score:.0f}" if min_score is not None
+            else f"the top {n} moments")
+    print(f"\n[highlights] transcribing + scoring {video_dur:.0f}s for {goal} ...")
+    picks = select_highlights(model, video, language, n, video_dur, min_score)
 
     final_dir = base_out / "highlights"
     final_dir.mkdir(parents=True, exist_ok=True)
@@ -108,8 +110,10 @@ def process_highlights(model, video: Path, base_out: Path, language, reframe: st
         for idx, c in enumerate(picks, 1):
             out = final_dir / f"{video.stem}_{idx:0{pad}d}.mp4"
             dur = c["end"] - c["start"]
+            extra = f", llm {c['llm_score']}, energy {c['energy']}" \
+                if "energy" in c else ""
             print(f"[{idx}/{len(picks)}] {out.name}  "
-                  f"({c['start']:.0f}-{c['end']:.0f}s, score {c['score']})")
+                  f"({c['start']:.0f}-{c['end']:.0f}s, score {c['score']}{extra})")
             if c.get("hook"):
                 print(f"   hook: {c['hook']}")
             try:
@@ -249,7 +253,7 @@ def process_football(video: Path, base_out: Path, reframe: str,
 def process_video(model, video: Path, targets, language, reframe: str,
                   limit, start: float, out_dir, keep_clips: bool,
                   skip_silent: bool = False, foot: bool = False,
-                  highlights: int = 0) -> Path:
+                  highlights: int = 0, min_score: float | None = None) -> Path:
     """Run the editor over one source video for every target platform.
 
     Prints the per-video header and summary. Returns the output directory.
@@ -267,12 +271,14 @@ def process_video(model, video: Path, targets, language, reframe: str,
         return process_football(video, base_out, reframe, limit, start, keep_clips)
 
     if highlights:
+        sel = (f"score >= {min_score:.0f}, up to {highlights}"
+               if min_score is not None else f"top {highlights}")
         print(f"\nInput  : {video.name}")
         print(f"Output : {base_out}/")
-        print(f"Mode   : smart highlights (top {highlights}, local LLM scoring)")
+        print(f"Mode   : smart highlights ({sel}, local LLM scoring)")
         print(f"Reframe: {reframe} ({OUT_W}x{OUT_H})")
         return process_highlights(model, video, base_out, language, reframe,
-                                  highlights, keep_clips)
+                                  highlights, keep_clips, min_score)
 
     print(f"\nInput  : {video.name}")
     print(f"Output : {base_out}/")

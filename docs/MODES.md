@@ -69,21 +69,44 @@ python3 -m smartsplit split talk.mp4 --highlights 8
 python3 -m smartsplit split talk.mp4 --highlights      # default 8
 ```
 
+**Keep all good moments, not a fixed count** — use `--min-score S` to keep *every*
+moment whose final (blended) score is at least `S`, instead of the top-N. A quiet
+video yields a few clips, a great one yields many:
+
+```bash
+python3 -m smartsplit split talk.mp4 --min-score 75    # all clips scoring >= 75
+python3 -m smartsplit split talk.mp4 --min-score       # default threshold 75
+python3 -m smartsplit split talk.mp4 --highlights 10 --min-score 75   # >=75, max 10
+```
+
+`--min-score` implies highlights mode. On its own it keeps up to `HL_MAX_KEEP`
+(30) clips; combine it with `--highlights N` to also cap the count at `N`.
+
 **How it works**
 
 1. Transcribe the whole video locally (faster-whisper).
 2. A **local LLM (Ollama)** scores the transcript on a virality framework: hook,
    emotional peak, bold opinion, revelation, conflict, quotable line, payoff.
-3. Keep the top-N non-overlapping moments (clamped to 15–60s), each rendered with
+3. An **audio-energy boost** re-ranks the candidates: the LLM only reads the
+   *words*, so it misses moments that are viral but not textual — a burst of
+   laughter, applause, a crowd reaction, a voice suddenly raised. The loudness
+   envelope of the whole video is measured locally and blended into each score
+   (`score = llm × 0.75 + energy × 0.25` by default).
+4. Keep the top-N non-overlapping moments (clamped to 15–60s), each rendered with
    the usual face tracking + karaoke subtitles.
 
 Everything runs on your machine — **no data leaves the computer**. Each clip
-prints its score and opening hook:
+prints its blended score (with the LLM and energy parts) and opening hook:
 
 ```
-[2/8] talk_02.mp4  (612-639s, score 88)
+[2/8] talk_02.mp4  (612-639s, score 88, llm 84, energy 99)
    hook: La plus grosse erreur que j'ai faite m'a coûté 40 000 euros en une nuit.
 ```
+
+> The energy boost is **best-effort**: a source with no audio track (or a build
+> of ffmpeg that can't decode it) simply falls back to LLM-only ranking, and the
+> `llm`/`energy` parts are omitted from the log line. Set `HL_ENERGY_WEIGHT = 0`
+> to turn it off entirely.
 
 **What it produces** — `…_final/highlights/<title>_NN.mp4`, the best moments in
 chronological order.
@@ -108,6 +131,10 @@ If Ollama is not reachable the command fails fast with the exact commands to run
 | `HL_DEFAULT_N` | `8` | clips kept when `N` is omitted |
 | `HL_MIN_CLIP` / `HL_MAX_CLIP` | `15` / `60` | shortest / longest highlight (s) |
 | `HL_HOST` | `http://localhost:11434` | Ollama server URL |
+| `HL_ENERGY_WEIGHT` | `0.25` | loudness weight in the blended score (`0` disables) |
+| `HL_ENERGY_WINDOW` | `0.5` | loudness measured per this many seconds |
+| `HL_MIN_SCORE` | `75` | default threshold used by a bare `--min-score` |
+| `HL_MAX_KEEP` | `30` | hard cap on clips kept in threshold mode |
 
 > **Quality vs. cost.** A 7B local model is good but not perfect (it can keep a
 > filler line or miss a great quote). For better selection use a bigger local

@@ -33,7 +33,9 @@ API keys, no upload.
 - **Football mode** (`--foot`) — cut a match/montage one **action** per clip
   (goal-caption driven), play kept in view, no subtitles.
 - **Smart highlights** (`--highlights N`) — keep only the **N most engaging**
-  moments, ranked by a **local LLM** (Ollama). Best for talks/streams/podcasts.
+  moments, ranked by a **local LLM** (Ollama) and re-ranked by an **audio-energy
+  boost** (laughter, applause, a raised voice — viral peaks the text can't show).
+  Best for talks/streams/podcasts.
 
 See [docs/MODES.md](docs/MODES.md) for the two clip-selection modes.
 
@@ -74,7 +76,8 @@ Run it as `python3 -m smartsplit <command>`. The old
 
 ## Requirements
 
-- **macOS or Linux**, **Python 3.8+** (3.10+ recommended — yt-dlp is dropping 3.9).
+- **macOS or Linux**, **Python 3.10+** (current yt-dlp requires it; 3.9 and older
+  are no longer supported).
 - **`ffmpeg-full`** (not the slim `ffmpeg`): burning subtitles uses the
   `subtitles`/`ass` filter, which depends on **libass**. Homebrew's default
   `ffmpeg` formula does **not** include libass; `ffmpeg-full` does.
@@ -215,6 +218,13 @@ Fetch source videos with yt-dlp into `input_videos/` (override with `--dest`).
 Add **`--process`** to split them into clips immediately, using the same editor
 options as `split` (`--platform`, `--model`, `--reframe`, `--tiktok-duration`, …).
 
+> **HD / 4K downloads.** Downloads are **best-quality by default** — an anonymous
+> download already gets up to 1080p/4K (yt-dlp uses the `android_vr` client). You
+> do **not** need browser cookies for quality, and using them can make YouTube
+> return **HTTP 403**. Only pass `--browser chrome` (or `safari|firefox|brave|
+> edge`, or set `DOWNLOAD_BROWSER` in `config.py`) for videos that need a login —
+> age-restricted or members-only.
+
 ### `download youtube`
 
 ```bash
@@ -240,6 +250,8 @@ python3 -m smartsplit download youtube "@Inoxtag" --latest 5 --process --platfor
 | `--match TEXT` | – | Keep only uploads whose title contains TEXT (scans the latest 100) |
 | `--dest DIR` | `input_videos/` | Download directory |
 | `--process` | – | Split the downloaded videos into clips right away |
+| `--browser NAME` | *(none)* | Read cookies from this browser for age-restricted / members-only videos (not needed for quality) |
+| `--no-cookies` | – | Force anonymous even if `DOWNLOAD_BROWSER` is set in config |
 
 > **YouTube by name** picks the channel of the top search result, which is not
 > always the official channel — prefer `@handle` or the channel URL when you can.
